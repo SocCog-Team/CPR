@@ -297,10 +297,10 @@ print(f, [dest_dir '/FIG_auc_dff_vs_solo_' alignment_str], '-r500', '-dpng', '-p
 
 f                       = figure('units','centimeters','position',[0 0 25 10]);hold on
 ax1                     = subplot(1,2,1);
-[ax1,p1_better_conf]    = modulation_violin(ax1,raw.ecc1,raw.ecc2,auc.ecc1,auc.ecc2);
+[ax1,p1_better_conf]    = modulation_violin(ax1,raw.ecc1,raw.ecc2,auc.ecc1,auc.ecc2,raw.decc1,raw.decc2); % dyadic values colour lines by convergence (Fig. 4A/B rule)
 % [ax1,p1_better_conf]    = modulation_violin(ax1,raw.ecc1,raw.ecc2,raw.decc1-raw.ecc1,raw.decc2-raw.ecc2);
 ax2                     = subplot(1,2,2);
-[ax2,p1_better_acc]     = modulation_violin(ax2,raw.acc1,raw.acc2,auc.acc1,auc.acc2);
+[ax2,p1_better_acc]     = modulation_violin(ax2,raw.acc1,raw.acc2,auc.acc1,auc.acc2,raw.dacc1,raw.dacc2);
 % [ax2,p1_better_acc]    = modulation_violin(ax1,raw.acc1,raw.acc2,raw.dacc1-raw.acc1,raw.dacc2-raw.acc2);
 
 print(f, [dest_dir '/FIG_better_worse_modulation_' alignment_str], '-r500', '-dsvg', '-painters');
@@ -843,11 +843,21 @@ p_avg.LineWidth = 1;
 p_avg.LineStyle = '-';
 end
 
-function [ax, p1_better] = modulation_violin(ax,raw1,raw2,auc1,auc2)
+function [ax, p1_better] = modulation_violin(ax,raw1,raw2,auc1,auc2,draw1,draw2)
+% draw1, draw2 (optional): dyadic values of player 1 and 2. If given, each dyad's line
+% is coloured by the convergence rule of Fig. 4A/B: the absolute difference between the
+% players is smaller in the dyadic than in the solo setting (blue), otherwise red.
 
 p1_better = raw1 > raw2;
 better_solo_player = [auc1(p1_better) auc2(~p1_better)];
 worse_solo_player = [auc2(p1_better) auc1(~p1_better)];
+
+color_by_conv = nargin >= 7;
+if color_by_conv
+    conv = abs(draw1 - draw2) < abs(raw1 - raw2);   % same rule as Fig. 4A/B
+    conv = [conv(p1_better) conv(~p1_better)];      % same order as the violin data
+    disp(['converging dyads: ' num2str(sum(conv)) '/' num2str(length(conv))])
+end
 
 disp('n: '); length(better_solo_player)
 disp('signrank(better_solo_player,worse_solo_player)')
@@ -863,7 +873,13 @@ vl(2).ViolinColor{1} = [.5 .5 .5];
 
 for iDyad = 1:length(auc1)
     ln = line([vl(1).ScatterPlot.XData(iDyad) vl(2).ScatterPlot.XData(iDyad)],[vl(1).ScatterPlot.YData(iDyad) vl(2).ScatterPlot.YData(iDyad)]);
-    ln.Color = [.8 .8 .8];
+    if ~color_by_conv
+        ln.Color = [.8 .8 .8];
+    elseif conv(iDyad)
+        ln.Color = [0 .45 .74];     % convergence (blue)
+    else
+        ln.Color = [.6 .1 .1];      % divergence (red)
+    end
     ln.LineWidth = 1;
     uistack(ln, 'bottom');
 end
