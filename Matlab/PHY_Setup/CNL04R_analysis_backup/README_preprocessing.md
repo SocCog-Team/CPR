@@ -110,8 +110,18 @@ The validation against the raw `.mwk2` is described in `~/Desktop/muae/target_tr
 - **rec095 has no behaviour file (checked 2026-09-15).** Its PL2 is in `DATA/Nilan/pl2/`, and its `muae/20260708_rec095_block1/` folder is empty. There is no `.mwk2` or `.h5` on cnl04r or on the lab server, so the recording fails if it is added to `rec_lst`.
 - **33-channel sessions.** rec077, rec089, rec090, rec091 and rec096 block 2 were recorded with one 32-channel V-probe in MT (channels 1–32). Channel 33 is a headstage input with no electrode, recorded as a noise control; the v11 analysis drops it. Their 33 caches are complete.
 - **Channel list.** The channel list is taken from the local `mua_ch###.mat` files when any exist; otherwise it comes from the PL2. After an interrupted extraction, delete that session's `mua_ch*.mat` files to force a full recompute.
-- **Time base.** The envelope time base assumes one continuous PL2 recording that starts at t = 0.
+- **Time base.** Since `PHY_preprocessing_v3` 2.6, spikes, MUAe and MUAt are placed on the PL2 clock through the recording fragments (`pl2_fragments.mat` in the session folder), so recording pauses and the time of the first sample are taken into account. Summaries written before 2.6 assume one continuous recording from t = 0. They are wrong after a pause (rec080, rec082, rec083, rec090, rec095 during CPR; rec060, rec063, rec092 after the last CPR cycle) and early by 0.3–11.8 ms everywhere.
+- **Recording pauses (checked 2026-09-17).** The pauses are 100 ms or 200 ms long, except one of 12.5 ms (rec090, and rec063 after its last cycle). The gaps and first-sample times were checked in the PL2 block index, confirmed by reading the raw data around every gap, and match `timestamps.mat` for all 22 sessions with wideband data.
 - **Juice volume.** The juice is the *commanded* volume. The pump calibration is not logged.
+
+## Changes 2026-09-17
+
+| File | Change |
+|---|---|
+| `PHY_preprocessing_v3` 2.6 | Neural time base from the PL2 recording fragments. Spikes, MUAe and MUAt are computed from the concatenated PL2 samples, whose clock started at 0 and ignored recording pauses, while the MWorks sync is fitted on absolute PL2 event times. After a pause the neural data were therefore early by the pause length: in rec080 the onset response peaked at −14 ms after a 100 ms pause at cycle 9. Now the local clock is converted to PL2 time before the sync. Validated on the stored rec080, rec083 and rec090 data: onset peaks 86–108 ms in every 10-cycle block after the correction. The envelopes and `mua_ch###.mat` caches are unchanged, so a re-run only redoes the slicing. The fragments are stored in `brain.pl2_clock`. Pre-change code: `_backup_2026-09-17_pre_pl2_fragment_fix/`. |
+| `fn_pl2_fragments` 1.0 (new) | Recording fragments of a PL2 file from the block index of the first wideband channel (under 1 s), falling back to `PL2Ad`; cached as `pl2_fragments.mat` in the session folder. |
+| `fn_pl2_fragment_time` 1.0 (new) | Converts a time on the concatenated-sample clock to PL2 time. |
+| `PHY_preprocessing_v3` 2.5 | Computer-agent cycles: integer-typed `AGNT_direction` / `AGNT_strength` values (the task's reset to 0 around trial start) are dropped before the agent trajectory is resampled. rec095 failed at cycle 307, where a reset was logged 86 µs after `TRIAL_start`; older MATLAB versions stop in `cell2mat` on the mixed integer/double values, and R2025b would silently round the whole cycle to integers. Cycles without a reset are unchanged. Pre-change code: `_backup_2026-09-17_pre_agent_reset_fix/`. |
 
 ## Changes 2026-09-15
 

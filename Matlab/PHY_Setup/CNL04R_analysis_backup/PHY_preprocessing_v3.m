@@ -71,6 +71,28 @@ function [out] = PHY_preprocessing_v3(fname, source_dir, dest_dir, cfg_pth, impo
 %                          baseline windows before + 10 after, CPR and catch
 %                          pooled, own window left out) -> baseline_ref,
 %                          catch_baseline_ref, ref_k. Existing fields unchanged.
+%   2.5  (fxs 2026-09-17)  Computer-agent cycles: the task resets AGNT_direction /
+%                          AGNT_strength with an INTEGER 0 around trial start,
+%                          while agent samples are floats. A reset logged just
+%                          after TRIAL_start fell inside the cycle window (rec095
+%                          cycle 307, +86 us) and cell2mat failed on the mixed
+%                          int64/double values. Integer-typed resets are now
+%                          dropped before the agent trajectory is resampled;
+%                          cycles without a reset are unchanged.
+%   2.6  (fxs 2026-09-17)  Neural time base from the PL2 recording fragments.
+%                          Sorted spikes, MUAe and MUAt are computed from the
+%                          concatenated PL2 samples, whose clock started at 0 and
+%                          ignored every recording pause. The MWorks affine is
+%                          fitted on absolute PL2 event times, so after a pause
+%                          the neural data were early by the pause length (rec080:
+%                          100 ms after cycle 9, onset response at -14 ms; also
+%                          rec082, rec083, rec090, rec095) and all sessions by the
+%                          first-sample time (0.3-11.8 ms). fn_pl2_fragments reads
+%                          the fragments from the PL2 index (cached as
+%                          pl2_fragments.mat) and fn_pl2_fragment_time converts the
+%                          local clock to PL2 time before the affine. The envelopes
+%                          and the mua_ch###.mat caches are unchanged. Fragments
+%                          stored in brain.pl2_clock.
 
 
 % =========================================================================
@@ -177,6 +199,14 @@ end
 
 sync_gain   = double(sync_gain);
 sync_offset = double(sync_offset);
+
+% PL2 recording fragments (2.6). Spikes, MUAe and MUAt come from the
+% concatenated PL2 samples; fn_pl2_fragment_time maps their local clock
+% (sample / fs) to PL2 time, which the MWorks affine above expects.
+pl2_frag = [];
+if want_neural
+    pl2_frag = fn_pl2_fragments(dest_dir, pl2Filename);
+end
 
 
 % =========================================================================
@@ -453,8 +483,11 @@ for iCyc = 1:numel(stim.cEnd)
     % agent sessions must be re-imported with import_flag=true.)
     [v, ts, i0, i1] = win_slice(V.js2_str, c_on, c_end);
     if stim.cpr_agent{ccnt}
-        [ad, at] = win_slice(V.agnt_dir, c_on, c_end);   ad = cell2mat(ad);
-        [as, st] = win_slice(V.agnt_str, c_on, c_end);   as = cell2mat(as);
+        % Drop the task's integer 0 resets (see 2.5); agent samples are floats.
+        [ad, at] = win_slice(V.agnt_dir, c_on, c_end);
+        [as, st] = win_slice(V.agnt_str, c_on, c_end);
+        kd = cellfun(@isfloat, ad);   ad = cellfun(@double, ad(kd));   at = at(kd);
+        ks = cellfun(@isfloat, as);   as = cellfun(@double, as(ks));   st = st(ks);
         try
             [atu, ia] = unique(at(:));   [stu, iss] = unique(st(:));
             joy.js_hum_dir{ccnt} = interp1(atu, ad(ia),  ts(:), 'previous', 'extrap');
@@ -529,7 +562,8 @@ for iChan = 1:numel(spk_files)
     % Load sorted spike data and apply synchronisation correction
     load([spk_files(iChan).folder '/' spk_files(iChan).name])
     spks(:,1) = cluster_class(:,1);                                        % Phy unit ID
-    spks(:,2) = double((cluster_class(:,2).*1e3) .* sync_gain) + sync_offset; % µs timestamp
+    spk_t_s   = fn_pl2_fragment_time(double(cluster_class(:,2)) / 1e3, pl2_frag);   % ms local -> s PL2
+    spks(:,2) = (spk_t_s * 1e6) * sync_gain + sync_offset;                  % µs timestamp
     spks      = double(spks);
 
     % -----------------------------------------------------------------
@@ -602,8 +636,9 @@ end % if want_sorted
 % cycles — the same "process continuous, then bin" logic as the sorted spikes,
 % so MUAe/MUAt share the sorted-spike/behaviour time base. See fn_compute_MUA
 % (Stark & Abeles 2007). Drift-robust: no unit isolation required.
-% The envelope time base assumes one continuous PL2 recording from t = 0
-% (env_t = (0:M-1)/env_fs, synced with the MWorks affine).
+% Envelope time base: local clock (0:M-1)/env_fs on the concatenated PL2
+% samples -> PL2 time via the recording fragments (fn_pl2_fragment_time, 2.6)
+% -> MWorks µs via the sync affine.
 % Channels: taken from the local caches (mua_ch###.mat) when any exist, else
 % from the PL2's enabled channels — an interrupted extraction therefore needs
 % its missing caches recomputed (delete the session's mua_ch*.mat to force).
@@ -719,11 +754,12 @@ if want_muat || want_muae
             end
         end
 
-        % --- local data clock -> MWorks µs (same affine as the spikes) ---
-        % env sample-time vector is uniform and not stored -> reconstruct it.
-        env_t_s    = (0:numel(m.env)-1) / m.env_fs;
-        env_t_us   = (env_t_s      * 1e6) * sync_gain + sync_offset;
-        muat_ts_us = (m.muat_t_s   * 1e6) * sync_gain + sync_offset;
+        % --- local data clock -> PL2 time -> MWorks µs (as the spikes) ---
+        % env sample-time vector is uniform and not stored -> reconstruct it;
+        % recording pauses are restored from the PL2 fragments (2.6).
+        env_t_s    = fn_pl2_fragment_time((0:numel(m.env)-1) / m.env_fs, pl2_frag);
+        env_t_us   = (env_t_s * 1e6) * sync_gain + sync_offset;
+        muat_ts_us = (fn_pl2_fragment_time(m.muat_t_s, pl2_frag) * 1e6) * sync_gain + sync_offset;
 
         % --- MUAt: bin crossings into cycles as pseudo-unit 'muat0' -------
         if want_muat
@@ -813,6 +849,7 @@ end
 % =========================================================================
 
 if ~exist('brain', 'var'); brain = struct(); end
+if ~isempty(pl2_frag); brain.pl2_clock = pl2_frag; end   % recording fragments behind the time base (2.6)
 out.exp   = exp;
 out.stim  = stim;
 out.joy   = joy;
